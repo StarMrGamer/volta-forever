@@ -500,7 +500,7 @@ lowest registers that hold nothing there are taken. This saves two registers
 in functions where no pair is dead everywhere.
 
 
-### Level 3: nothing kept between instructions
+### Level 3: registers taken at each instruction
 
 For a kernel that names nearly every register of the machine and has no register
 free through a whole life (Triton's `_topk_topp_kernel` at 255 registers, which
@@ -526,11 +526,17 @@ stops vLLM; FlashInfer's attention kernels at 246 to 248 registers):
   instruction.
 - The lane is read where it is used: an `S2R` on a scoreboard before the
   sequence, waited for.
+- A predicate saved by `P2R` takes a register that holds nothing from the first
+  instruction of the run through the last. The sequence waits for all six
+  scoreboards before the save and lets `R2P` finish before the register is
+  used again. If any save cannot be placed or leaves too few registers for
+  the translation, the function is tried again with new registers for all
+  its saves.
 
-Level 3 adds no registers. Tried first on every kernel of PyTorch (an
-experiment, `VF_BORROW=3`), 16,052 of the 23,630 kernels that translate alone
-kept their own register count (15,950 exactly, 102 with one or two more for
-saved predicates), 5,577 of them with uniform registers in memory. The default
+In an earlier trial on PyTorch, before saves could borrow registers, level 3
+was tried first (`VF_BORROW=3`). It translated 16,052 of the 23,630 kernels
+that translate alone (15,950 at their own count, 102 with one or two more
+for saved predicates), 5,577 of them with uniform registers in memory. The default
 uses it only for a kernel that would otherwise be refused: it is the slowest
 code.
 
@@ -596,8 +602,8 @@ A kernel whose translation exceeds the launch limit (error 701) is not refused.
 Instead, the layer translates the module again at the moment the launch is
 refused, within each kernel's own declared register count (`VF_FIT=1`, the
 default; `crates/vf-proxy/src/fit.rs`). This second translation uses the
-budget chain (`VF_BORROW=5`: levels up to 3 with room), where every kernel stays
-at or below its declared count. A kernel with tensor-core products goes up to
+budget chain (`VF_BORROW=5`: levels up to 3 with room), which tries to keep each
+kernel within its register budget. A kernel with tensor-core products goes up to
 level 2 only: level 3 refuses it there ("a matrix product in a function at
 level 3"), and when no lower level keeps within its count, it is not launched
 from the second translation, and the program gets the driver's answer to the
@@ -815,8 +821,7 @@ effect of pairs on a loop and on that kernel.
 
 ### Products at level 3
 
-A kernel translated at level 3 (section 5) has no register kept between
-instructions. A tensor-core product at level 3 takes everything it needs at the
+At level 3 (section 5), a tensor-core product takes everything it needs at the
 instruction, among the registers that hold nothing there: 16 registers at once.
 The lane is read where it is used (an `S2R` on a scoreboard before the
 sequence). The kept values (`low`, `high`, `half`, `odd`) are computed within
